@@ -81,17 +81,30 @@ function payloadEntries(html: string): PayloadEntry[] {
 
 const AGES: Record<string, AgeGroup> = { Seniors: 'sen', Juniors: 'jun', Cadets: 'cad' };
 
-export function parseBreakdownPage(html: string): BreakdownPage {
-  const body = html
-    .replace(/<style[\s\S]*?<\/style>/g, '')
-    .replace(/<script[\s\S]*?<\/script>/g, '');
+const visibleBody = (html: string) => html
+  .replace(/<style[\s\S]*?<\/style>/g, '')
+  .replace(/<script[\s\S]*?<\/script>/g, '');
 
+function rankedOnOf(body: string): { rankedOn: string; age: AgeGroup; at: number } {
   const ranked = /Ranked on ([A-Z][a-z]{2} \d{1,2}, \d{4})/.exec(body);
   if (!ranked) throw new Error('Breakdown page: "Ranked on" not found');
-  const rankedOn = isoFromText(ranked[1]);
-
   const ageM = /data-slot="label"[^>]*>(Seniors|Juniors|Cadets)</.exec(body.slice(ranked.index));
   if (!ageM) throw new Error('Breakdown page: age label not found');
+  return { rankedOn: isoFromText(ranked[1]), age: AGES[ageM[1]], at: ranked.index };
+}
+
+/**
+ * Only the date of the official list the page shows and its age group (from the visible text). Needs no payload:
+ * since 2026-12 the pages no longer embed the entries parseBreakdownPage matches its rows on.
+ */
+export function parseBreakdownDate(html: string): { rankedOn: string; age: AgeGroup } {
+  const { rankedOn, age } = rankedOnOf(visibleBody(html));
+  return { rankedOn, age };
+}
+
+export function parseBreakdownPage(html: string): BreakdownPage {
+  const body = visibleBody(html);
+  const { rankedOn, age } = rankedOnOf(body);
 
   const rowRe =
     /<span class="order-1[^>]*>([^<]*)<\/span><span class="order-2[^>]*>([^<]*)<\/span><span class="order-3[^>]*>([^<]*)<\/span><span class="order-4[^>]*>[^<]*<\/span><span class="order-5[^>]*>\s*(\d+)\s*\((\d+)%\)/g;
@@ -127,5 +140,5 @@ export function parseBreakdownPage(html: string): BreakdownPage {
     }
     r.competitionCode = [...codes][0];
   }
-  return { rankedOn, age: AGES[ageM[1]], rows };
+  return { rankedOn, age, rows };
 }

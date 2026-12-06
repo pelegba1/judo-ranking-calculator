@@ -4,7 +4,7 @@ import type { OfficialEntry } from '../engine/projection';
 import type { OfficialPlace } from '../engine/rules/domestic';
 import type { AgeGroup, AthleteResult, CategoryKey, CompetitionMeta } from '../engine/types';
 import { AGE_GENDERS, splitAgeGender, type AgeGender } from '../data/ids';
-import { addDays, mondayOnOrBefore } from './util';
+import { addDays, mondayOnOrBefore, nextListMonday } from './util';
 import type { OlympicValidation } from './olympic';
 
 export const MAX_MISMATCHES = 200;
@@ -84,16 +84,18 @@ export interface DateChoice { dates: Record<AgeGender, string>; warnings: string
 /**
  * ranking.get_list can be newer than wrl_history and the breakdown pages (seen 2026-11-14: history and pages said
  * 2026-11-02 while the list already held the results of 2026-11-07/08 events, i.e. the 2026-11-09 list). So for each
- * age-gender the official date is the Monday, from max(history date, previously published date) up to today, on
- * which the engine matches the most official totals; a tie keeps the earlier Monday. The date never moves back
+ * age-gender the official date is the Monday, from max(history date, previously published date) up to the Monday
+ * after today, on which the engine matches the most official totals; a tie keeps the earlier Monday. The Monday after
+ * today is tried because the list of a Monday is out before it (seen 2026-12-06, a Sunday: ranking.get_list already
+ * had the 2026-12-07 expiries). The date never moves back
  * (an earlier date would make the site count the events in between twice). The history date is snapped to its
- * Monday and clamped to today. If the best match is below MIN_DATE_MATCH_RATE (or there are no official rows), the
+ * Monday and clamped to the Monday after today. If the best match is below MIN_DATE_MATCH_RATE (or there are no official rows), the
  * previous date is kept (history date on a first run) and a warning is returned.
  */
 export function chooseOfficialDates(input: DateChoiceInput): DateChoice {
   const { history, previous, today, official, engine } = input;
   const log = input.log ?? (() => {});
-  const lastMonday = mondayOnOrBefore(today);
+  const lastMonday = nextListMonday(today);
   const dates = {} as Record<AgeGender, string>;
   const warnings: string[] = [];
   for (const ag of AGE_GENDERS) {
@@ -104,7 +106,7 @@ export function chooseOfficialDates(input: DateChoiceInput): DateChoice {
       h = mondayOnOrBefore(h);
     }
     if (h > lastMonday) {
-      warnings.push(`${ag}: history date ${h} is after today (${today}); using ${lastMonday}`);
+      warnings.push(`${ag}: history date ${h} is after the next list (${lastMonday}); using ${lastMonday}`);
       h = lastMonday;
     }
     const prev = previous[ag] && previous[ag]! <= lastMonday ? mondayOnOrBefore(previous[ag]!) : undefined;

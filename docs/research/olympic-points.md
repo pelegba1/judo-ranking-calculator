@@ -35,6 +35,12 @@ The six API mismatches are the known WRL gaps (validation-notes.md): participati
    (6 slots each: points, place, competition), and `ogq: {status: {idStatus, short}, place}` (`ogq.place` = order
    among the direct qualifiers of the category, null when not direct). Only the first page is server-rendered:
    later pages come from a client API that we could not reach (`/Rankings` is not exposed same-origin).
+   **Update 2026-12-06:** the page no longer server-renders the list; it loads it in the browser from
+   `https://ijf.org/api/v2/Rankings?Type=olympic&Gender=m|f&Page=N` (JSON `{type, ranking: {list, hasMore, page,
+   perPage}}`, the same row shape, 50 rows per page whatever `PageSize` asks; answers 502 to requests without a
+   User-Agent, and now and then with one). The pipeline reads pages 1-2 of it.
+   Also since then `data.ijf.org` `ranking.get_list` answers at most 1000 rows per request, whatever `limit`
+   asks: the pipeline reads every `page` (meta.pagination.total_pages) and checks the total.
    The query `["rankings","teams","olympic"]` lists every NOC's candidates with `ogqStatus.idStatus` (no points).
    Status codes, from the page script: 0 Not qualified, 1 Qualified (direct), 2 Continental quota,
    3 Qualified* (not the highest ranked of the NOC in the category), 4 Host nation, 5 Returned quota,

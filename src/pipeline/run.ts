@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import {
   getCompetitionInfo, getCompetitionList, getOfficialRanking, getWrlCurrent, getWrlHistory, type RawRankingRow,
 } from '../data/ijf-api';
-import { OLYMPIC_PAGE_URL } from '../data/olympic-page';
+import { olympicRankingUrl } from '../data/olympic-page';
 import { loadCompetition } from '../data/competition-loader';
 import { PLACINGS_VERSION } from '../engine/placings';
 import { AGE_GENDERS, ID_AGE, type AgeGender } from '../data/ids';
@@ -26,6 +26,7 @@ const LOAD_CONCURRENCY = 2;
 const INFO_CONCURRENCY = 6;
 /** Per page fetch (the IJF API calls have their own 30 s timeout). */
 const FETCH_TIMEOUT_MS = 30_000;
+const USER_AGENT = 'Mozilla/5.0 (compatible; judo-ranking-calculator)';
 const AGES: AgeGroup[] = ['sen', 'jun', 'cad'];
 
 export interface RunOptions {
@@ -65,7 +66,8 @@ const sortResults = (rs: AthleteResult[]) =>
   [...rs].sort((a, b) => cmp(a.gender, b.gender) || cmp(a.weight, b.weight) || a.place - b.place || a.idPerson - b.idPerson);
 
 async function fetchText(url: string): Promise<string> {
-  const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  // ijf.org answers 502 to requests without a User-Agent
+  const res = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   return res.text();
 }
@@ -211,7 +213,7 @@ export async function runPipeline(opts: RunOptions): Promise<RunSummary> {
   const olympic = await olympicStep({
     results: allResults, comps, officialPlace: officialPlaceLookup(official), persons, today,
     previous: await readJson<OlympicOfficialFile>(join(opts.outDir, 'olympic-official.json')),
-    wrlCurrent: (id) => getWrlCurrent(id), pageHtml: (g) => fetchText(OLYMPIC_PAGE_URL[g]), retryDelayMs: delay, log,
+    wrlCurrent: (id) => getWrlCurrent(id), olympicPage: (g, p) => fetchText(olympicRankingUrl(g, p)), retryDelayMs: delay, log,
   });
   warnings.push(...olympic.warnings);
 

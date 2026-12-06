@@ -72,3 +72,6 @@ export function mondayOnOrBefore(date: string): string {
   const dow = (new Date(ms(date)).getUTCDay() + 6) % 7; // Mon=0
   return addDays(date, -dow);
 }
+
+/** The latest Monday whose official list can be out on `today`: the Monday after it (a list is out before its Monday). */
+export const nextListMonday = (today: string) => addDays(mondayOnOrBefore(today), 7);

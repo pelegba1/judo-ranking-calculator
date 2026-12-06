@@ -61,8 +61,11 @@ function installFakeApi(api: FakeApi) {
       case 'competition.results':
         return json(fixture(id!, 'results'));
       case 'ranking.get_list': {
-        const feed = p('id_age') ? ranking.feed.filter((r) => r.id_age === p('id_age')) : ranking.feed;
-        return json({ feed, meta: { pagination: { total: feed.length } } });
+        // like the real API: at most 1000 rows per page
+        const all = p('id_age') ? ranking.feed.filter((r) => r.id_age === p('id_age')) : ranking.feed;
+        const page = Number(p('page') ?? 1);
+        const feed = all.slice((page - 1) * 1000, page * 1000);
+        return json({ feed, meta: { pagination: { total: all.length, total_pages: Math.max(1, Math.ceil(all.length / 1000)), current_page: page } } });
       }
       case 'competitor.wrl_history': {
         const rows = ranking.feed.filter((r) => r.id_person === p('id_person'));

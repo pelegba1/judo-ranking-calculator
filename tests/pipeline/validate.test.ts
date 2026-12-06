@@ -32,9 +32,15 @@ describe('chooseOfficialDates', () => {
     expect(senM(choose([off(10, 700, 1), off(11, 490, 2)])).date).toBe('2026-11-02');
   });
 
-  it('keeps the earlier Monday on a tie and never goes past today', () => {
+  it('keeps the earlier Monday on a tie', () => {
     expect(senM(choose([off(11, 490, 1)])).date).toBe('2026-11-02');
-    expect(senM(choose([off(10, 1400, 1)], '2026-11-08')).date).toBe('2026-11-02');
+  });
+
+  it('tries the Monday after today (a list is out before its Monday), never a later one', () => {
+    // Sunday 11-08: B ended that day and the 11-09 list holding it is already out
+    expect(senM(choose([off(10, 1400, 1)], '2026-11-08')).date).toBe('2026-11-09');
+    // Saturday 10-31: the 11-02 list is the latest that can be out; 11-09 is never tried
+    expect(senM(choose([off(10, 1400, 1)], '2026-10-31', { ...base, 'sen-m': '2026-10-26' })).date).toBe('2026-10-26');
   });
 
   it('never goes back before the previously published date', () => {
@@ -57,8 +63,8 @@ describe('chooseOfficialDates', () => {
   it('clamps a history date after today and snaps a non-Monday to its Monday, with a warning', () => {
     const official = [off(10, 1400, 1), off(11, 490, 2)];
     const future = senM(choose(official, '2026-11-14', { ...base, 'sen-m': '2026-11-23' }));
-    expect(future.date).toBe('2026-11-09');
-    expect(future.warnings).toEqual([expect.stringMatching(/sen-m: .*2026-11-23.* after today/)]);
+    expect(future.date).toBe('2026-11-16'); // clamped to the Monday after today
+    expect(future.warnings).toEqual([expect.stringMatching(/sen-m: .*2026-11-23.* after the next list \(2026-11-16\)/)]);
     const tuesday = senM(choose(official, '2026-11-14', { ...base, 'sen-m': '2026-11-03' }));
     expect(tuesday.date).toBe('2026-11-09');
     expect(tuesday.warnings).toEqual([expect.stringMatching(/sen-m: .*2026-11-03.* not a Monday/)]);

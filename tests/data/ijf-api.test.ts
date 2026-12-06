@@ -94,21 +94,51 @@ describe('getContests', () => {
 
 describe('getOfficialRanking', () => {
   const row = (i: number) => ({ id_person: String(i), id_age: '9', id_weight: '60', place: String(i), sum_points: '1' });
+  const page = (rows: ReturnType<typeof row>[], total: number, totalPages: number, current = 1) =>
+    json({ feed: rows, meta: { pagination: { total, total_pages: totalPages, current_page: current, per_page: 1000, count: rows.length } } });
+  const pageOf = (url: unknown) => Number(new URL(String(url)).searchParams.get('params[page]'));
 
   it('asks for one id_age and returns the feed when it is complete', async () => {
-    const f = vi.fn(async () => json({ feed: [row(1), row(2)], meta: { pagination: { total: 2 } } }));
+    const f = vi.fn(async () => page([row(1), row(2)], 2, 1));
     vi.stubGlobal('fetch', f);
     expect(await getOfficialRanking(9)).toHaveLength(2);
-    expect(decodeURIComponent(String((f.mock.calls[0] as unknown[])[0]))).toContain('params[id_age]=9');
+    const url = decodeURIComponent(String((f.mock.calls[0] as unknown[])[0]));
+    expect(url).toContain('params[id_age]=9');
+    expect(url).toContain('params[page]=1');
+    expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it('throws when the feed is shorter than the reported total (truncated)', async () => {
-    vi.stubGlobal('fetch', async () => json({ feed: [row(1)], meta: { pagination: { total: 5 } } }));
+  it('reads every page (the API answers at most 1000 rows per request)', async () => {
+    const all = Array.from({ length: 2500 }, (_, i) => row(i + 1));
+    const f = vi.fn(async (url: unknown) => {
+      const p = pageOf(url);
+      return page(all.slice((p - 1) * 1000, p * 1000), 2500, 3, p);
+    });
+    vi.stubGlobal('fetch', f);
+    const rows = await getOfficialRanking(9);
+    expect(rows).toHaveLength(2500);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(rows[2499].id_person).toBe('2500');
+  });
+
+  it('a row repeated across pages counts once', async () => {
+    const f = vi.fn(async (url: unknown) => (pageOf(url) === 1 ? page([row(1), row(2)], 3, 2, 1) : page([row(2), row(3)], 3, 2, 2)));
+    vi.stubGlobal('fetch', f);
+    expect((await getOfficialRanking(9)).map((r) => r.id_person)).toEqual(['1', '2', '3']);
+  });
+
+  it('throws when the pages hold fewer rows than the reported total (truncated)', async () => {
+    vi.stubGlobal('fetch', async () => page([row(1)], 5, 1));
+    await expect(getOfficialRanking(9)).rejects.toThrow(/1 rows of 5, truncated/);
+  });
+
+  it('throws when a later page comes back empty', async () => {
+    vi.stubGlobal('fetch', async (url: unknown) => (pageOf(url) === 1 ? page([row(1)], 2, 2) : page([], 2, 2, 2)));
     await expect(getOfficialRanking(9)).rejects.toThrow(/truncated/);
   });
 
-  it('throws when the feed fills the requested limit (possibly truncated)', async () => {
-    vi.stubGlobal('fetch', async () => json({ feed: Array.from({ length: 20000 }, (_, i) => row(i)) }));
+  it('throws when the answer has no total (completeness unknown)', async () => {
+    vi.stubGlobal('fetch', async () => json({ feed: [row(1)] }));
     await expect(getOfficialRanking(9)).rejects.toThrow(/truncated/);
   });
 });

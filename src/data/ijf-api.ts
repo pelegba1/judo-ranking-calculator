@@ -186,25 +186,42 @@ export function getResults(id: number): Promise<RawResultsResponse> {
   return apiGet('competition.results', { id_competition: id });
 }
 
-const RANKING_LIMIT = 20000;
+/** Rows per ranking.get_list page: the API answers at most 1000, whatever limit is asked for. */
+export const RANKING_PAGE_SIZE = 1000;
+/** Guard against a pagination that never ends. */
+const RANKING_MAX_PAGES = 100;
+
+type RankingPage = {
+  feed?: RawRankingRow[];
+  meta?: { pagination?: { total?: number | string; total_pages?: number | string; current_page?: number | string } };
+};
 
 /**
- * The current official ranking, all lists or one id_age (1/2 senior m/f, 7/8 junior, 9/10 cadet). Throws when the
- * answer may be truncated: fewer rows than meta.pagination.total, or as many rows as the limit asked for.
+ * The current official ranking, all lists or one id_age (1/2 senior m/f, 7/8 junior, 9/10 cadet), every page of it.
+ * Throws when the answer may be incomplete: fewer distinct rows than meta.pagination.total.
  */
 export async function getOfficialRanking(idAge?: number): Promise<RawRankingRow[]> {
-  const r = await apiGet<{ feed?: RawRankingRow[]; meta?: { pagination?: { total?: number | string } } }>(
-    'ranking.get_list', idAge ? { id_age: idAge, limit: RANKING_LIMIT } : { limit: RANKING_LIMIT },
-  );
-  const feed = r.feed ?? [];
-  const total = Number(r.meta?.pagination?.total);
-  if (feed.length >= RANKING_LIMIT || (Number.isFinite(total) && total > feed.length)) {
-    throw new IjfApiError(
-      `ranking.get_list${idAge ? ` id_age ${idAge}` : ''}: ${feed.length} rows of ${Number.isFinite(total) ? total : '?'}, truncated`,
-      'ranking.get_list',
-    );
+  const what = `ranking.get_list${idAge ? ` id_age ${idAge}` : ''}`;
+  const rows = new Map<string, RawRankingRow>();
+  let total = NaN;
+  let pages = 1;
+  for (let page = 1; page <= pages; page++) {
+    const r = await apiGet<RankingPage>('ranking.get_list', {
+      ...(idAge ? { id_age: idAge } : {}), limit: RANKING_PAGE_SIZE, page,
+    });
+    const feed = r.feed ?? [];
+    for (const row of feed) rows.set(`${row.id_age}/${row.id_weight}/${row.id_person}`, row);
+    const p = r.meta?.pagination;
+    total = Number(p?.total);
+    pages = Number(p?.total_pages);
+    if (!Number.isFinite(pages)) pages = Number.isFinite(total) ? Math.ceil(total / RANKING_PAGE_SIZE) : 1;
+    if (pages > RANKING_MAX_PAGES) throw new IjfApiError(`${what}: ${pages} pages, more than ${RANKING_MAX_PAGES}`, 'ranking.get_list');
+    if (feed.length === 0) break;
   }
-  return feed;
+  if (!Number.isFinite(total) || rows.size < total) {
+    throw new IjfApiError(`${what}: ${rows.size} rows of ${Number.isFinite(total) ? total : '?'}, truncated`, 'ranking.get_list');
+  }
+  return [...rows.values()];
 }
 
 export function getWrlCurrent(idPerson: number): Promise<RawWrlCurrent[]> {

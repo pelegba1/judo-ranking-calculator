@@ -1,6 +1,6 @@
 // The official ranking (ranking.get_list) as OfficialEntry rows, and the date each age-gender list was published.
 import type { RawRankingRow, RawWrlHistory } from '../data/ijf-api';
-import { parseBreakdownPage } from '../data/breakdown';
+import { parseBreakdownDate } from '../data/breakdown';
 import { AGE_GENDERS, officialCategory, splitAgeGender, type AgeGender } from '../data/ids';
 import { WEIGHTS } from '../engine/rules/categories';
 import { mondayOfIsoWeek } from '../engine/dates';
@@ -70,7 +70,7 @@ export async function findOfficialDates(
           continue;
         }
         log(`official date ${ag}: wrl_history of ${leader.idPerson} does not match the current list, reading the breakdown page`);
-        const page = parseBreakdownPage(await src.breakdownHtml(leader.idPerson));
+        const page = parseBreakdownDate(await src.breakdownHtml(leader.idPerson));
         if (page.age === age) dates.add(page.rankedOn);
       } catch (e) {
         log(`official date ${ag}: ${leader.idPerson} failed: ${e instanceof Error ? e.message : e}`);

@@ -3,14 +3,14 @@
 // Findings behind it: docs/research/olympic-points.md.
 import type { RawWrlCurrent } from '../data/ijf-api';
 import { officialCategory } from '../data/ids';
-import { parseOlympicPage, type OlympicPageRow } from '../data/olympic-page';
+import { parseOlympicRankingPage, type OlympicPageRow } from '../data/olympic-page';
 import { allocateQuotas, completeOfficial, olympicPoints, statusIn, type OlympicStatusKind, type QuotaEntry } from '../engine/olympic';
 import { project } from '../engine/projection';
 import type { RankingEntry } from '../engine/ranking';
 import type { OfficialPlace } from '../engine/rules/domestic';
 import { WINDOW, continentOf } from '../engine/rules/la28';
 import type { AthleteResult, CategoryKey, CompetitionMeta, Gender, Person } from '../engine/types';
-import { addDays, mapLimit, mondayOnOrBefore, withRetry } from './util';
+import { addDays, mapLimit, mondayOnOrBefore, nextListMonday, withRetry } from './util';
 
 /** Athletes whose official Olympic points are fetched: the best of each category and of each continent and gender. */
 export const OLYMPIC_FETCH_PER_CATEGORY = 40;
@@ -35,8 +35,8 @@ export interface OlympicOfficialEntry {
   status: OfficialOlympicStatus; qStatus: number | null;
 }
 /**
- * olympic-official.json. `date`: the Monday of the official list the API's Olympic fields belong to (they lag the
- * WRL); null when unknown. Athletes not listed were not asked (the site falls back to the engine for them).
+ * olympic-official.json: the ijf.org Olympic ranking (every athlete with Olympic points). `date`: the Monday of the
+ * official list it is, by the best engine match; null when unknown. Athletes not listed were not asked (the site falls back to the engine for them).
  */
 export interface OlympicOfficialFile { date: string | null; entries: OlympicOfficialEntry[] }
 
@@ -49,7 +49,7 @@ export interface OlympicValidation {
   /** Computed status (allocation on the official points; engine points for athletes not asked) vs q_status. */
   status: { checked: number; agreed: number; byOfficial: Partial<Record<OfficialOlympicStatus, { checked: number; agreed: number }>>;
     disagreements: { idPerson: number; category: CategoryKey; official: OfficialOlympicStatus; computed: OlympicStatusKind }[] };
-  /** The ijf.org page (top 24 per gender, current) against the engine on its best-matching Monday. */
+  /** The ijf.org Olympic ranking read this run against the engine on the official date (empty when not read). */
   page: { date: string | null; checked: number; matched: number };
 }
 
@@ -113,7 +113,7 @@ function compare(rows: { idPerson: number; category: CategoryKey; points: number
 function bestMonday(rows: { idPerson: number; category: CategoryKey; points: number }[], start: string, today: string, totalsAt: (d: string) => Totals) {
   let best = { date: start, matched: -1 };
   const tried: string[] = [];
-  for (let d = mondayOnOrBefore(start); d <= mondayOnOrBefore(today); d = addDays(d, 7)) {
+  for (let d = mondayOnOrBefore(start); d <= nextListMonday(today); d = addDays(d, 7)) {
     const { matched } = compare(rows, totalsAt(d));
     tried.push(`${d}: ${matched}/${rows.length}`);
     if (matched > best.matched) best = { date: d, matched };
@@ -155,11 +155,44 @@ export interface OlympicStepInput {
   persons: ReadonlyMap<number, Person>; today: string;
   previous: OlympicOfficialFile | null;
   wrlCurrent: (idPerson: number) => Promise<RawWrlCurrent[]>;
-  pageHtml: (gender: Gender) => Promise<string>;
+  /** One page (1 = the best) of the ijf.org Olympic ranking of a gender, as text (JSON or HTML). */
+  olympicPage: (gender: Gender, page: number) => Promise<string>;
   retryDelayMs?: number;
   log?: (msg: string) => void;
 }
 export interface OlympicStepOutput { file: OlympicOfficialFile; validation: OlympicValidation; warnings: string[] }
+
+/** Attempts after the first for one page of the ijf.org Olympic ranking (it answers 502 now and then). */
+const PAGE_RETRIES = 5;
+/** Pages read per gender at most (50 athletes each; 46 men's pages on 2026-12-06). */
+const MAX_PAGES = 200;
+/** A list with fewer athletes than this share of the previous one is taken as a broken answer. */
+const MIN_LIST_SHARE = 0.5;
+
+/** The whole ijf.org Olympic ranking, both genders, every page; one entry per athlete and category. */
+async function readOlympicRanking(page: OlympicStepInput['olympicPage'], delayMs: number): Promise<OlympicPageRow[]> {
+  const seen = new Set<string>();
+  const out: OlympicPageRow[] = [];
+  for (const g of ['m', 'f'] as Gender[]) {
+    let more = true;
+    for (let p = 1; more; p++) {
+      if (p > MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages (${g})`);
+      const r = parseOlympicRankingPage(await withRetry(() => page(g, p), PAGE_RETRIES, delayMs));
+      for (const row of r.rows) {
+        const key = `${row.idPerson}|${row.category}`;
+        if (!seen.has(key)) { seen.add(key); out.push(row); }
+      }
+      more = r.hasMore;
+    }
+  }
+  if (!out.length) throw new Error('no athletes');
+  return out;
+}
+
+const toEntry = (r: OlympicPageRow): OlympicOfficialEntry => ({
+  idPerson: r.idPerson, category: r.category, points: r.points, place: Number.isFinite(r.place) ? r.place : null,
+  status: statusOfCode(r.status), qStatus: r.status,
+});
 
 export async function olympicStep(input: OlympicStepInput): Promise<OlympicStepOutput> {
   const { results, comps, officialPlace, persons, today } = input;
@@ -179,29 +212,54 @@ export async function olympicStep(input: OlympicStepInput): Promise<OlympicStepO
   };
   const totalsAt = (date: string) => totalsOf(engineAt(date));
 
-  // 1. official points of the candidates
-  const candidates = olympicCandidates(engineAt(today), persons);
-  let failed = 0;
-  const answers = await mapLimit(candidates, FETCH_CONCURRENCY, async (id) => {
-    try {
-      return toOlympicEntries(id, await retry(() => input.wrlCurrent(id)));
-    } catch {
-      failed++;
-      return [];
-    }
-  });
-  const fetched = candidates.length - failed;
+  // 1. the official list: the whole ijf.org Olympic ranking (current). Since 2026-10 the Olympic fields of
+  // data.ijf.org (competitor.wrl_current) stay on the 2026-10-12 list, so those are only a first-run fallback.
+  const byOrder = (a: OlympicOfficialEntry, b: OlympicOfficialEntry) =>
+    (a.category < b.category ? -1 : a.category > b.category ? 1 : b.points - a.points || a.idPerson - b.idPerson);
   let file: OlympicOfficialFile;
   let fresh = true;
-  if (candidates.length > 0 && fetched < MIN_FETCHED * candidates.length) {
-    fresh = false;
-    file = previous ?? { date: null, entries: [] };
-    warnings.push(`olympic: competitor.wrl_current answered for ${fetched}/${candidates.length} athletes; `
-      + (previous ? 'keeping the previous olympic-official.json' : 'no previous olympic-official.json: no official Olympic data'));
-  } else {
-    file = { date: null, entries: answers.flat().sort((a, b) => (a.category < b.category ? -1 : a.category > b.category ? 1 : b.points - a.points || a.idPerson - b.idPerson)) };
+  let fromPage = false;
+  let asked = 0;
+  let fetched = 0;
+  try {
+    const rows = await readOlympicRanking(input.olympicPage, input.retryDelayMs ?? 1000);
+    const before = previous?.entries.filter((e) => e.points > 0).length ?? 0;
+    if (rows.length < MIN_LIST_SHARE * before) throw new Error(`${rows.length} athletes, previous list ${before}`);
+    file = { date: null, entries: rows.map(toEntry).sort(byOrder) };
+    asked = fetched = file.entries.length;
+    fromPage = true;
+    log(`olympic: ijf.org Olympic ranking: ${rows.length} athletes`);
+  } catch (e) {
+    const why = `ijf.org Olympic ranking not read: ${e instanceof Error ? e.message : e}`;
+    if (previous) {
+      fresh = false;
+      file = previous;
+      warnings.push(`olympic: ${why}; keeping the previous olympic-official.json`);
+    } else {
+      warnings.push(`olympic: ${why}; using competitor.wrl_current (its Olympic fields can lag)`);
+      // first run only: official points of the candidates
+      const candidates = olympicCandidates(engineAt(today), persons);
+      let failed = 0;
+      const answers = await mapLimit(candidates, FETCH_CONCURRENCY, async (id) => {
+        try {
+          return toOlympicEntries(id, await retry(() => input.wrlCurrent(id)));
+        } catch {
+          failed++;
+          return [];
+        }
+      });
+      asked = candidates.length;
+      fetched = candidates.length - failed;
+      if (candidates.length > 0 && fetched < MIN_FETCHED * candidates.length) {
+        fresh = false;
+        file = { date: null, entries: [] };
+        warnings.push(`olympic: competitor.wrl_current answered for ${fetched}/${candidates.length} athletes; no official Olympic data`);
+      } else {
+        file = { date: null, entries: answers.flat().sort(byOrder) };
+      }
+      log(`olympic: asked ${candidates.length} athletes, ${fetched} answered, ${file.entries.filter((x) => x.points > 0).length} with Olympic points`);
+    }
   }
-  log(`olympic: asked ${candidates.length} athletes, ${fetched} answered, ${file.entries.filter((e) => e.points > 0).length} with Olympic points`);
 
   // 2. the official list's date: best match, never before the previous one
   const withPoints = file.entries.filter((e) => e.points > 0);
@@ -222,7 +280,7 @@ export async function olympicStep(input: OlympicStepInput): Promise<OlympicStepO
 
   // 3. validation: engine totals and statuses on that date
   const validation: OlympicValidation = {
-    date: file.date, asked: candidates.length, fetched, checked: 0, matched: 0, mismatches: [],
+    date: file.date, asked, fetched, checked: 0, matched: 0, mismatches: [],
     status: { checked: 0, agreed: 0, byOfficial: {}, disagreements: [] }, page: { date: null, checked: 0, matched: 0 },
   };
   if (file.date) {
@@ -231,15 +289,8 @@ export async function olympicStep(input: OlympicStepInput): Promise<OlympicStepO
     validation.status = statusAgreement(file.entries, engineAt(file.date), persons);
   }
 
-  // 4. the ijf.org page (current, top 24 per gender)
-  try {
-    const rows: OlympicPageRow[] = [];
-    for (const g of ['m', 'f'] as Gender[]) rows.push(...parseOlympicPage(await retry(() => input.pageHtml(g))));
-    const best = bestMonday(rows, file.date ?? addDays(mondayOnOrBefore(today), -7 * FIRST_RUN_WEEKS_BACK), today, totalsAt);
-    validation.page = { date: best.date, checked: rows.length, matched: Math.max(best.matched, 0) };
-  } catch (e) {
-    warnings.push(`olympic: ijf.org Olympic page not read: ${e instanceof Error ? e.message : e}`);
-  }
+  // 4. the ijf.org list read this run: the same check (kept as its own field for the validation history)
+  if (fromPage) validation.page = { date: file.date, checked: validation.checked, matched: validation.matched };
 
   const pct = (m: number, n: number) => (n ? `${((100 * m) / n).toFixed(2)}%` : 'n/a');
   log(`olympic validation (list ${file.date ?? '?'}): ${validation.matched}/${validation.checked} = ${pct(validation.matched, validation.checked)}; `

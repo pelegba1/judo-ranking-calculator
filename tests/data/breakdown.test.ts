@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseBreakdownPage } from '../../src/data/breakdown';
+import { parseBreakdownDate, parseBreakdownPage } from '../../src/data/breakdown';
 
 const load = (id: number) =>
   readFileSync(join(import.meta.dirname, '..', 'fixtures', 'breakdown', `${id}.html`), 'utf8');
@@ -54,5 +54,15 @@ describe('parseBreakdownPage', () => {
   it('throws when a row has no matching payload entry', () => {
     const html = load(20144).replace('Abu Dhabi Grand Slam 2026</span>', 'Other Event</span>');
     expect(() => parseBreakdownPage(html)).toThrow(/candidate codes/);
+  });
+});
+
+describe('parseBreakdownDate', () => {
+  it('reads the list date and age group from the visible page, even without the payload (ijf.org since 2026-12)', () => {
+    const html = load(20144).replace(/<script[^>]*id="__NUXT_DATA__"[\s\S]*?<\/script>/, '');
+    expect(parseBreakdownDate(html)).toEqual({ rankedOn: parseBreakdownPage(load(20144)).rankedOn, age: 'sen' });
+  });
+  it('throws when the page has no "Ranked on"', () => {
+    expect(() => parseBreakdownDate('<html></html>')).toThrow(/Ranked on/);
   });
 });
